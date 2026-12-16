@@ -72,8 +72,10 @@ finding that has only a v3 thread. Close old threads manually.
 Use `results` for the JSON path. Read `findings[].severity` on individual
 findings. A combined run and an audit put the findings in their sections.
 Set `findings-gate: false` to keep only explicit gates active. The default
-is `true`, which also checks for clone groups. Set `fail-on-findings: true`
-to pass `--fail-on-findings` and promote warnings. The default is `false`.
+is `true`. Clone groups use the same severity as the CLI. Set
+`rules.code-duplication` to `error` to fail on a clone group. Set
+`fail-on-findings: true` to pass `--fail-on-findings` and promote all
+warnings. The default is `false`.
 For `command: audit`, use `args: --fail-on-warnings` to fail on warnings.
 Keep `findings-gate: true` with `fail-on-findings: true`. The `min-severity`
 gate stays active with `findings-gate: false`. Set

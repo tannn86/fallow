@@ -2,6 +2,10 @@
 //! `package.json` scripts, GitHub workflows and `.gitlab-ci.yml`.
 
 use super::support;
+
+#[path = "clone_gates.rs"]
+mod clone_gates;
+use clone_gates::{CloneGates, CloneStep};
 use rustc_hash::FxHashSet;
 
 use super::files::{Edit, Plan};
@@ -84,9 +88,13 @@ pub(super) fn add(
             disabled.check(&edit.path, selections(&edit.before, kind))?;
         }
         let mut notes = Vec::new();
+        let mut clones = CloneGates {
+            preserve: health_gates.preserve,
+            ..CloneGates::default()
+        };
         let after = match kind {
             Kind::PackageJson => package_json(&edit.before, &mut notes, health_gates.preserve),
-            Kind::Workflow => workflow(&edit.before, &mut notes, health_gates),
+            Kind::Workflow => workflow(&edit.before, &mut notes, health_gates, &mut clones),
             Kind::GitLab => {
                 let includes = super::gitlab_includes::local_files(
                     &edit.before,
@@ -95,10 +103,16 @@ pub(super) fn add(
                     &mut notes,
                 );
                 pending.extend(includes.into_iter().map(|path| (path, Kind::GitLab)));
-                gitlab(&edit.before, &mut notes, health_gates)
+                gitlab(&edit.before, &mut notes, health_gates, &mut clones)
             }
         };
         let display = edit.path.to_string_lossy().replace('\\', "/");
+        plan.notes.extend(
+            clones
+                .notes
+                .into_iter()
+                .map(|(line, note)| format!("{display}:{line}: {note}")),
+        );
         plan.notes.extend(notes.into_iter().map(|(line, note)| {
             format!(
                 "{display}:{line}: left unchanged. {}.",
@@ -552,6 +566,7 @@ struct CiLines {
     requests: Requests,
     headers: FxHashSet<usize>,
     inputs: Vec<Vec<usize>>,
+    clone_steps: Vec<CloneStep>,
 }
 
 impl CiLines {
@@ -617,6 +632,13 @@ fn action_inputs(
                 notes.push((line,format!("The Action is pinned to `{pin}`. Use `fallow-rs/fallow@v3` or version 3.59 or newer, then repeat the migration")));
                 continue;
             }
+            groups.clone_steps.extend(CloneStep::new(
+                source,
+                step.get("with"),
+                None,
+                line,
+                Kind::Workflow,
+            ));
             if let Some(inputs) = step.get("with") {
                 groups.inputs.push(mapping_lines(source, inputs));
             }
@@ -640,12 +662,41 @@ fn action_inputs(
 fn gitlab_variables(source: &str, root: support::yaml::YamlNode<'_>) -> CiLines {
     let mut groups = CiLines::default();
     let jobs = root.as_mapping().into_iter().flat_map(|map| map.values());
-    for parent in std::iter::once(root).chain(jobs) {
+    let defaults = root.get("variables");
+    let mut has_job = false;
+    for (global, parent) in jobs.map(|job| (false, job)).chain([(true, root)]) {
         groups.headers.extend(mapping_lines(source, parent));
         groups
             .requests
             .scripts(parent, &["script", "before_script", "after_script"]);
-        if let Some(variables) = parent.get("variables") {
+        let vars = parent.get("variables");
+        let template = parent.get("extends").filter(|node| {
+            node.as_str() == Some(".fallow")
+                || node
+                    .as_sequence()
+                    .is_some_and(|mut items| items.any(|name| name.as_str() == Some(".fallow")))
+        });
+        let command = vars.and_then(|v| v.get("FALLOW_COMMAND"));
+        let fail = vars.and_then(|v| v.get("FALLOW_FAIL_ON_ISSUES"));
+        // Global variables are defaults for all jobs. A promotion there
+        // would also change jobs that override the command or disable the gate.
+        let anchor = command.or(fail).or(template);
+        if !global && anchor.is_some() {
+            has_job = true;
+        }
+        if !(global && has_job)
+            && let Some(span) = anchor.and_then(|node| node.byte_range())
+            && let Some(candidate) = CloneStep::new(
+                source,
+                vars,
+                defaults,
+                line_of(source, span.start),
+                Kind::GitLab,
+            )
+        {
+            groups.clone_steps.push(candidate);
+        }
+        if let Some(variables) = vars {
             groups.requests.private_leak |= selects_private_leak_in_inputs(
                 variables,
                 ["FALLOW_ONLY_RULES", "FALLOW_ISSUE_TYPES"],
@@ -683,7 +734,12 @@ fn conflicting_input(lines: &[String], indices: &[usize], name: &str) -> bool {
     })
 }
 
-fn workflow(source: &str, notes: &mut Vec<Note>, health_gates: HealthGateOptions) -> String {
+fn workflow(
+    source: &str,
+    notes: &mut Vec<Note>,
+    health_gates: HealthGateOptions,
+    clones: &mut CloneGates,
+) -> String {
     let Some(document) = yaml_document(source, notes) else {
         return source.to_owned();
     };
@@ -704,6 +760,7 @@ fn workflow(source: &str, notes: &mut Vec<Note>, health_gates: HealthGateOptions
     for step in groups.inputs {
         rewrite_step(&mut lines, &step, notes, health_gates);
     }
+    clones.apply(&mut lines, groups.clone_steps);
     lines.concat()
 }
 
@@ -871,7 +928,12 @@ fn referenced(source: &str, name: &str) -> bool {
             })
 }
 
-fn gitlab(source: &str, notes: &mut Vec<Note>, health_gates: HealthGateOptions) -> String {
+fn gitlab(
+    source: &str,
+    notes: &mut Vec<Note>,
+    health_gates: HealthGateOptions,
+    clones: &mut CloneGates,
+) -> String {
     let Some(document) = yaml_document(source, notes) else {
         return source.to_owned();
     };
@@ -888,6 +950,7 @@ fn gitlab(source: &str, notes: &mut Vec<Note>, health_gates: HealthGateOptions) 
     for indices in groups.inputs {
         rewrite_variables(source, &mut lines, &indices, notes, health_gates);
     }
+    clones.apply(&mut lines, groups.clone_steps);
     lines.concat()
 }
 
@@ -1155,7 +1218,12 @@ jobs:
           only: dupes
 ";
         let mut notes = Vec::new();
-        let after = workflow(source, &mut notes, HealthGateOptions::default());
+        let after = workflow(
+            source,
+            &mut notes,
+            HealthGateOptions::default(),
+            &mut CloneGates::default(),
+        );
         assert_eq!(
             after,
             "\
@@ -1208,7 +1276,12 @@ jobs:
 ";
         let mut notes = Vec::new();
         assert_eq!(
-            workflow(source, &mut notes, HealthGateOptions::default()),
+            workflow(
+                source,
+                &mut notes,
+                HealthGateOptions::default(),
+                &mut CloneGates::default()
+            ),
             source.replace(" --unused-exports", " --only-rules unused-export")
         );
         for (line, replacement) in [
@@ -1234,7 +1307,12 @@ jobs:
             );
             let mut notes = Vec::new();
             assert_eq!(
-                workflow(&source, &mut notes, HealthGateOptions::default()),
+                workflow(
+                    &source,
+                    &mut notes,
+                    HealthGateOptions::default(),
+                    &mut CloneGates::default()
+                ),
                 source
             );
             assert_eq!(notes.len(), 1);
@@ -1265,7 +1343,12 @@ jobs:
         run: echo one
 ";
         let mut notes = Vec::new();
-        let after = workflow(source, &mut notes, HealthGateOptions::default());
+        let after = workflow(
+            source,
+            &mut notes,
+            HealthGateOptions::default(),
+            &mut CloneGates::default(),
+        );
         assert!(
             after.contains(
                 "echo 'steps.report.outputs.issues' ${{ steps.report.outputs.findings }}"
@@ -1300,7 +1383,12 @@ fallow:
 ";
         let mut notes = Vec::new();
         assert_eq!(
-            gitlab(source, &mut notes, HealthGateOptions::default()),
+            gitlab(
+                source,
+                &mut notes,
+                HealthGateOptions::default(),
+                &mut CloneGates::default()
+            ),
             source
         );
         assert_eq!(notes.len(), 1);
@@ -1320,7 +1408,12 @@ variables:
 ";
         let mut notes = Vec::new();
         assert_eq!(
-            gitlab(source, &mut notes, HealthGateOptions::default()),
+            gitlab(
+                source,
+                &mut notes,
+                HealthGateOptions::default(),
+                &mut CloneGates::default()
+            ),
             "\
 variables:
   FALLOW_COMMAND: \"dead-code\"
@@ -1332,7 +1425,12 @@ variables:
         );
         let source = "variables:\n  FALLOW_ISSUE_TYPES: circular-deps\n";
         assert_eq!(
-            gitlab(source, &mut notes, HealthGateOptions::default()),
+            gitlab(
+                source,
+                &mut notes,
+                HealthGateOptions::default(),
+                &mut CloneGates::default()
+            ),
             source
         );
         assert_eq!(notes.len(), 1);
@@ -1412,14 +1510,14 @@ jobs:
             apps/web
             apps/api
 ";
-        let wf_once = workflow(wf, &mut notes, preserve);
+        let wf_once = workflow(wf, &mut notes, preserve, &mut CloneGates::default());
         assert!(notes.is_empty(), "{notes:?}");
         assert!(
             support::yaml::parse_with_locations(&wf_once).is_ok(),
             "multiline sibling must stay valid YAML:\n{wf_once}"
         );
         assert!(wf_once.contains("command: health\n          findings-gate: false\n"));
-        let wf_twice = workflow(&wf_once, &mut notes, preserve);
+        let wf_twice = workflow(&wf_once, &mut notes, preserve, &mut CloneGates::default());
         assert_eq!(wf_twice, wf_once);
         assert!(notes.is_empty(), "{notes:?}");
 
@@ -1429,10 +1527,10 @@ health:
     FALLOW_COMMAND: health
     FALLOW_SCORE: \"true\"
 ";
-        let gl_once = gitlab(gl, &mut notes, preserve);
+        let gl_once = gitlab(gl, &mut notes, preserve, &mut CloneGates::default());
         assert!(notes.is_empty(), "{notes:?}");
         assert!(gl_once.contains("FALLOW_COMMAND: health\n    FALLOW_FINDINGS_GATE: \"false\"\n"));
-        let gl_twice = gitlab(&gl_once, &mut notes, preserve);
+        let gl_twice = gitlab(&gl_once, &mut notes, preserve, &mut CloneGates::default());
         assert_eq!(gl_twice, gl_once);
         assert!(notes.is_empty(), "{notes:?}");
     }

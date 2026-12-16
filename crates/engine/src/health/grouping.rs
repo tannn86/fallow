@@ -788,7 +788,7 @@ mod tests {
             token_count: 40,
             line_count: 10,
             similarity: None,
-            location: fallow_types::duplication::CloneLocation::Source,
+            ..Default::default()
         }
     }
 

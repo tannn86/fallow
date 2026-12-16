@@ -667,6 +667,7 @@ fn mixed_severity_rules() -> RulesConfig {
         untested_export: fallow_config::Severity::Warn,
         feature_flags: fallow_config::Severity::Off,
         stale_suppressions: fallow_config::Severity::Warn,
+        code_duplication: fallow_config::Severity::Warn,
         invalid_suppression_marker: fallow_config::Severity::Warn,
         require_suppression_reason: fallow_config::Severity::Warn,
         unused_catalog_entries: fallow_config::Severity::Warn,
@@ -3309,8 +3310,7 @@ fn sample_duplication_report(root: &Path) -> DuplicationReport {
             ],
             token_count: 25,
             line_count: 11,
-            similarity: None,
-            location: fallow_types::duplication::CloneLocation::Source,
+            ..Default::default()
         }],
         near_clone_groups: Vec::new(),
         clone_families: vec![],
@@ -3414,7 +3414,7 @@ fn sample_grouped_duplication_report(root: &Path) -> DuplicationReport {
                 token_count: 25,
                 line_count: 11,
                 similarity: None,
-                location: fallow_types::duplication::CloneLocation::Source,
+                ..Default::default()
             },
             CloneGroup {
                 instances: vec![
@@ -3442,7 +3442,7 @@ fn sample_grouped_duplication_report(root: &Path) -> DuplicationReport {
                 token_count: 18,
                 line_count: 8,
                 similarity: None,
-                location: fallow_types::duplication::CloneLocation::Source,
+                ..Default::default()
             },
         ],
         near_clone_groups: Vec::new(),
