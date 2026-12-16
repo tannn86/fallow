@@ -11,11 +11,9 @@ pub enum AuditFindingAttribution {
     /// metric moved the finding to a higher severity tier. A CRAP score from
     /// estimated coverage does not count as growth.
     Introduced,
-    /// A base finding matches and a measured metric grew, but the finding is
-    /// not introduced. Growth of an exceeded metric in the same severity tier
-    /// is worsened.
+    /// A matched finding exceeds its budget or grew without a saved anchor.
     Worsened,
-    /// A base finding matches and no measured metric grew.
+    /// A matched finding stays within the applicable limits.
     Inherited,
 }
 
@@ -122,8 +120,7 @@ impl WorsenedMetricKind {
     }
 }
 
-/// One measured metric that is higher at head than in the matched base
-/// finding.
+/// One metric that exceeds the audit budget or grew on an introduced finding.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WorsenedMetric {
@@ -132,7 +129,7 @@ pub struct WorsenedMetric {
     /// Value in the matched base finding.
     #[serde(serialize_with = "serialize_metric_value")]
     pub base: f64,
-    /// Value in the head finding. Always higher than `base`.
+    /// Value at the head. A saved anchor can be lower than `base`.
     #[serde(serialize_with = "serialize_metric_value")]
     pub head: f64,
 }

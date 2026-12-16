@@ -286,7 +286,14 @@ impl BaselineFile {
                 || data
                     .identity_finding_counts
                     .keys()
-                    .any(|key| !key.contains('\0')))
+                    .any(|key| !key.contains('\0'))
+                || data.anchors.iter().any(|(key, anchor)| {
+                    !data.identity_finding_counts.contains_key(key)
+                        || anchor.crap.is_some() != anchor.coverage.is_some()
+                        || anchor
+                            .coverage
+                            .is_some_and(|pct| !(0.0..=100.0).contains(&pct))
+                }))
         {
             return Err(format!(
                 "health baseline requires function identities. {MIGRATE}"

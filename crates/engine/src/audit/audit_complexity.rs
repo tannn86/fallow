@@ -22,12 +22,9 @@
 //! introduced. Unchanged and decreased metrics stay inherited, also when the
 //! exceeded category changes (#3277).
 //!
-//! A matched finding that is not introduced is worsened when its cyclomatic,
-//! cognitive or CRAP value is higher than in its matched base finding. Growth
-//! of a metric that the base finding already exceeded, in the same tier, is
-//! worsened too. A line count must grow by a minimum (see
-//! [`line_count_grew`]). The `audit.worsened` setting decides how a worsened
-//! finding affects the verdict.
+//! A matched finding can exceed its saved health budget. Without an anchor,
+//! the comparison uses the base values and the floor in [`line_count_grew`].
+//! The `audit.worsened` setting decides how growth affects the verdict.
 //!
 //! A CRAP score from estimated coverage does not make a finding introduced.
 //! Under the `new-only` gate, a finding that exceeds only that CRAP score gets
@@ -40,10 +37,10 @@
 use std::path::Path;
 
 use fallow_output::{
-    AuditFindingAttribution, AuditGateExemption, DEFAULT_COGNITIVE_CRITICAL,
-    DEFAULT_COGNITIVE_HIGH, DEFAULT_CYCLOMATIC_CRITICAL, DEFAULT_CYCLOMATIC_HIGH,
-    ExceededThreshold, FindingSeverity, WorsenedMetric, WorsenedMetricKind,
-    compute_finding_severity,
+    AuditAnchor, AuditAnchorSource, AuditBudget, AuditFindingAttribution, AuditGateExemption,
+    DEFAULT_COGNITIVE_CRITICAL, DEFAULT_COGNITIVE_HIGH, DEFAULT_CYCLOMATIC_CRITICAL,
+    DEFAULT_CYCLOMATIC_HIGH, ExceededThreshold, FindingSeverity, WorsenedMetric,
+    WorsenedMetricKind, compute_finding_severity,
 };
 use fallow_types::output_dead_code::EffectiveSeverity;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -61,6 +58,8 @@ pub struct ComplexityMetrics {
     pub cognitive: u16,
     /// CRAP score, when coverage data exists.
     pub crap: Option<f64>,
+    /// Measured CRAP and coverage, including scores below the threshold.
+    pub measured_crap: Option<(f64, f64)>,
     /// Lines of code in the function body.
     pub line_count: u32,
     /// The thresholds that the finding exceeded in its own run.
@@ -74,12 +73,13 @@ pub struct ComplexityMetrics {
 impl ComplexityMetrics {
     /// The metric values of one finding.
     #[must_use]
-    pub(crate) const fn of(finding: &fallow_output::ComplexityViolation) -> Self {
+    pub(crate) fn of(finding: &fallow_output::HealthFinding) -> Self {
         Self {
             line: finding.line,
             cyclomatic: finding.cyclomatic,
             cognitive: finding.cognitive,
             crap: finding.crap,
+            measured_crap: measured_crap(finding),
             line_count: finding.line_count,
             exceeded: finding.exceeded,
             severity: finding.severity,
@@ -135,6 +135,8 @@ pub struct ComplexityClass {
     /// The measured metrics that are higher than in the matched base finding.
     /// Empty when no base finding matches or when no metric grew.
     pub worsened_metrics: Vec<WorsenedMetric>,
+    /// Effective budget of a matched finding.
+    pub budget: Option<AuditBudget>,
     /// `true` when a metric that the finding exceeds grew. Before this rule,
     /// that growth made the finding introduced, so `audit.worsened: off`
     /// keeps it worsened (see [`Self::clear_worsened_for_off`]).
@@ -174,29 +176,128 @@ impl ComplexityClass {
         }
     }
 
-    fn of_match(
-        head: &fallow_output::ComplexityViolation,
-        base: Option<&ComplexityMetrics>,
-    ) -> Self {
-        base.map_or(
-            Self {
+    fn of_match(head: &fallow_output::HealthFinding, base: Option<&ComplexityMetrics>) -> Self {
+        let Some(base) = base else {
+            return Self {
                 introduced: true,
-                worsened_metrics: Vec::new(),
-                exceeded_metric_grew: false,
-                base: None,
+                ..Self::default()
+            };
+        };
+        // A measured score below the old threshold still establishes
+        // whether an anchored function newly exceeded the CRAP limit.
+        let mut matched = *base;
+        if head.audit_budget.is_some()
+            && head.exceeded.includes_crap()
+            && let Some((score, _)) = matched.measured_crap
+        {
+            matched.crap = Some(score);
+            matched.crap_estimated = false;
+        }
+        let base = &matched;
+        let exceeded_metric_grew = exceeded_metric_increased(head, base);
+        let introduced = newly_exceeded_metric_grew(head, base)
+            || (exceeded_metric_grew && severity_tier_rose(head, base));
+        let budget = effective_budget(head.audit_budget, base);
+        let anchored = !introduced && budget.anchor_source == AuditAnchorSource::Baseline;
+        let worsened_metrics = if anchored {
+            over_budget(head, base, budget)
+        } else {
+            grown_metrics(head, base)
+        };
+        Self {
+            introduced,
+            exceeded_metric_grew: if anchored {
+                worsened_metrics.iter().any(|metric| match metric.metric {
+                    WorsenedMetricKind::Cyclomatic => head.exceeded.includes_cyclomatic(),
+                    WorsenedMetricKind::Cognitive => head.exceeded.includes_cognitive(),
+                    WorsenedMetricKind::Crap => head.exceeded.includes_crap(),
+                    WorsenedMetricKind::LineCount => head.exceeded.is_file_lines(),
+                })
+            } else {
+                exceeded_metric_grew
             },
-            |base| {
-                let exceeded_metric_grew = exceeded_metric_increased(head, base);
-                Self {
-                    introduced: newly_exceeded_metric_grew(head, base)
-                        || (exceeded_metric_grew && severity_tier_rose(head, base)),
-                    worsened_metrics: grown_metrics(head, base),
-                    exceeded_metric_grew,
-                    base: Some(base.base_metrics()),
-                }
-            },
-        )
+            worsened_metrics,
+            budget: Some(budget),
+            base: Some(base.base_metrics()),
+        }
     }
+}
+
+fn measured_crap(row: &fallow_output::HealthFinding) -> Option<(f64, f64)> {
+    row.audit_measured_crap.or_else(|| {
+        row.crap
+            .zip(row.coverage_pct)
+            .filter(|_| !row.crap_is_estimated())
+    })
+}
+
+fn effective_budget(stored: Option<AuditBudget>, base: &ComplexityMetrics) -> AuditBudget {
+    let measured = base.measured_crap;
+    let anchor = AuditAnchor {
+        cyclomatic: base.cyclomatic,
+        cognitive: base.cognitive,
+        lines: base.line_count,
+        crap: measured.map(|pair| pair.0),
+        coverage: measured.map(|pair| pair.1),
+    };
+    if let Some(budget) = stored {
+        AuditBudget {
+            anchor: crate::baseline::lower_anchor(budget.anchor, anchor),
+            ..budget
+        }
+    } else {
+        AuditBudget {
+            anchor,
+            tolerance: fallow_config::WorsenedTolerance {
+                cyclomatic: 0,
+                cognitive: 0,
+                lines: 0,
+            },
+            anchor_source: AuditAnchorSource::Base,
+        }
+    }
+}
+
+fn over_budget(
+    head: &fallow_output::HealthFinding,
+    base: &ComplexityMetrics,
+    budget: AuditBudget,
+) -> Vec<WorsenedMetric> {
+    let AuditBudget {
+        anchor, tolerance, ..
+    } = budget;
+    let mut grown = Vec::new();
+    let mut push = |metric, base, head| grown.push(WorsenedMetric { metric, base, head });
+    let cyclomatic = head.cyclomatic.saturating_sub(anchor.cyclomatic) > tolerance.cyclomatic;
+    if cyclomatic {
+        push(
+            WorsenedMetricKind::Cyclomatic,
+            f64::from(base.cyclomatic),
+            f64::from(head.cyclomatic),
+        );
+    }
+    if head.cognitive.saturating_sub(anchor.cognitive) > tolerance.cognitive {
+        push(
+            WorsenedMetricKind::Cognitive,
+            f64::from(base.cognitive),
+            f64::from(head.cognitive),
+        );
+    }
+    if let (Some((before, _)), Some((now, coverage)), Some(score)) =
+        (base.measured_crap, measured_crap(head), anchor.crap)
+        && now > score
+        && (cyclomatic || anchor.coverage.is_some_and(|saved| coverage < saved))
+    {
+        push(WorsenedMetricKind::Crap, before, now);
+    }
+    if head.line_count.saturating_sub(anchor.lines) > tolerance.lines {
+        push(
+            WorsenedMetricKind::LineCount,
+            f64::from(base.line_count),
+            f64::from(head.line_count),
+        );
+    }
+    grown
 }
 
 /// The measured metrics of `head` that are higher than in `base`.
@@ -803,6 +904,7 @@ fn classify_against_all<'a>(
                 .filter(|class| !class.introduced)
                 .min_by_key(|class| class.worsened_metrics.len());
             inherited.cloned().unwrap_or_else(|| ComplexityClass {
+                budget: None,
                 introduced: true,
                 exceeded_metric_grew: false,
                 base: None,
@@ -1443,6 +1545,82 @@ mod tests {
             base,
             head,
         }
+    }
+
+    fn anchored(mut head: HealthFinding, cognitive: u16) -> HealthFinding {
+        head.audit_budget = Some(AuditBudget {
+            anchor_source: AuditAnchorSource::Baseline,
+            anchor: AuditAnchor {
+                cyclomatic: 20,
+                cognitive,
+                lines: 30,
+                crap: None,
+                coverage: None,
+            },
+            tolerance: fallow_config::WorsenedTolerance::default(),
+        });
+        head
+    }
+
+    #[test]
+    fn ten_one_point_changes_first_exceed_the_cognitive_budget_at_four() {
+        for step in 1..=10 {
+            let base = finding("f", 1, 20, 70 + step);
+            let head = anchored(finding("f", 1, 20, 71 + step), 71);
+            let class = &attribution(vec![base], &[head])[0];
+            assert_eq!(class.is_worsened(), step > 3, "change {step}");
+            if step > 3 {
+                assert_eq!(
+                    class.worsened_metrics,
+                    [metric(
+                        WorsenedMetricKind::Cognitive,
+                        f64::from(70 + step),
+                        f64::from(71 + step)
+                    )]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn improvement_lowers_the_effective_anchor_and_preserves_introduction() {
+        let base = finding("f", 1, 20, 51);
+        let head = anchored(finding("f", 1, 20, 55), 71);
+        let class = &attribution(vec![base], &[head])[0];
+        assert!(class.is_worsened());
+        assert_eq!(class.budget.unwrap().anchor.cognitive, 51);
+
+        let base = finding("f", 1, 20, 24);
+        let head = anchored(finding("f", 1, 20, 25), 71);
+        assert!(attribution(vec![base], &[head])[0].introduced);
+
+        let base = finding("f", 1, 20, 15);
+        let head = anchored(finding("f", 1, 20, 16), 71);
+        assert!(attribution(vec![base], &[head])[0].introduced);
+    }
+
+    #[test]
+    fn anchored_crap_requires_measured_growth_and_a_driver() {
+        let mut base = crap_finding(Some(40.0), Some(CoverageSource::Istanbul));
+        base.violation.coverage_pct = Some(50.0);
+        let mut head = anchored(base.clone(), 5);
+        let anchor = &mut head.audit_budget.as_mut().unwrap().anchor;
+        anchor.crap = Some(40.0);
+        anchor.coverage = Some(50.0);
+        head.violation.crap = Some(45.0);
+        head.violation.cyclomatic += 2;
+        assert!(!attribution(vec![base.clone()], &[head.clone()])[0].is_worsened());
+        head.violation.coverage_pct = Some(49.0);
+        assert_eq!(
+            attribution(vec![base.clone()], &[head.clone()])[0].worsened_metrics,
+            [metric(WorsenedMetricKind::Crap, 40.0, 45.0)]
+        );
+        head.violation.coverage_pct = Some(50.0);
+        head.violation.cyclomatic += 1;
+        assert_eq!(
+            attribution(vec![base], &[head])[0].worsened_metrics.len(),
+            2
+        );
     }
 
     #[test]

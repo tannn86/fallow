@@ -163,7 +163,10 @@ fn audit_in_context(
         changed_files,
         include_base_sha: false,
         retain_modules: false,
-        compare_line_counts: config.health.file_lines_check_enabled(),
+        compare_line_counts: config.health.file_lines_check_enabled()
+            || resolved
+                .baseline(crate::baseline::BaselineKind::Health)
+                .is_some(),
     })?;
     let Some(AuditRun {
         analyses, outcome, ..
@@ -653,6 +656,8 @@ fn audit_subanalysis_options(
             analysis: analysis.clone(),
             max_crap: options.max_crap,
             flags: fallow_types::flag_set!(ComplexityFlags {
+                AUDIT_NEW_ONLY: options.gate.unwrap_or_default()
+                    == fallow_config::AuditGate::NewOnly,
                 COMPLEXITY: true,
                 CSS: options.css.unwrap_or(true),
                 CSS_DEEP: options.css.unwrap_or(true) && options.css_deep.unwrap_or(true),
