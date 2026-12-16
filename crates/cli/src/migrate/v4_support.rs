@@ -33,6 +33,17 @@ pub(super) fn is_v4_rule_name(key: &str) -> bool {
     fallow_config::KNOWN_RULE_NAMES.contains(&key)
 }
 
+pub(super) fn lower_v4_default(code: &str, v3: &Value) -> bool {
+    use fallow_config::{Severity, default_severity_for_kind};
+
+    Rule::from_code(code).is_some_and(|rule| {
+        matches!(
+            (v3.as_str(), default_severity_for_kind(rule)),
+            (Some("error"), Severity::Warn | Severity::Off) | (Some("warn"), Severity::Off)
+        )
+    })
+}
+
 pub(super) fn explicit_v4_rules(
     rules: &Map<String, Value>,
     effective: &Value,

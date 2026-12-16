@@ -1,7 +1,7 @@
 //! Upgrade rule severities directly to v4 codes, including per-file overrides.
 
 use super::support::{
-    closest_rule_name, explicit_v4_rules, group_member_codes, is_v4_rule_name,
+    closest_rule_name, explicit_v4_rules, group_member_codes, is_v4_rule_name, lower_v4_default,
     replacement_rule_code,
 };
 use serde_json::{Map, Value};
@@ -65,6 +65,31 @@ pub(super) fn correct_rules(
 pub(super) fn pin_severities(config: &mut Value, effective: &Value) -> Result<(), String> {
     let rules = super::config::section(config, "rules")?;
     let explicit = explicit_v4_rules(rules, &effective["rules"])?;
+    for (code, severity) in implicit_defaults(&explicit)? {
+        rules.entry(code).or_insert(severity);
+    }
+    Ok(())
+}
+
+pub(super) fn note_lower_defaults(rules: &Value, notes: &mut Vec<String>) -> Result<(), String> {
+    let explicit = explicit_v4_rules(&Object::new(), rules)?;
+    let mut codes: Vec<_> = implicit_defaults(&explicit)?
+        .into_iter()
+        .filter(|(code, severity)| lower_v4_default(code, severity))
+        .map(|(code, _)| code)
+        .collect();
+    if !codes.is_empty() {
+        codes.sort_unstable();
+        notes.push(format!(
+            "V4 lowers the default severity for {}. These findings no longer fail gates by default. Set the severity to error or use --preserve-v3-defaults.",
+            codes.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn implicit_defaults(explicit: &Value) -> Result<Object, String> {
+    let mut implicit = Object::new();
     // The target binary can have different rule defaults.
     let defaults: Object = serde_json::from_str(include_str!("v3-defaults.json"))
         .map_err(|error| error.to_string())?;
@@ -88,9 +113,9 @@ pub(super) fn pin_severities(config: &mut Value, effective: &Value) -> Result<()
             if explicit.get(target).is_none()
                 && !group_member_codes(target).any(|member| explicit.get(member).is_some())
             {
-                rules.entry(target).or_insert_with(|| severity.clone());
+                implicit.entry(target).or_insert_with(|| severity.clone());
             }
         }
     }
-    Ok(())
+    Ok(implicit)
 }
