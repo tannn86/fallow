@@ -84,6 +84,8 @@ pub(super) fn add(
             disabled.check(&edit.path, selections(&edit.before, kind))?;
         }
         let mut notes = Vec::new();
+        plan.shared
+            .collect(&root, &path, kind, &edit.before, &mut notes);
         let after = match kind {
             Kind::PackageJson => package_json(&edit.before, &mut notes, health_gates.preserve),
             Kind::Workflow => workflow(&edit.before, &mut notes, health_gates),
@@ -116,9 +118,14 @@ pub(super) fn add(
             changed = true;
         }
     }
-    for (path, line, suggestion) in
-        other_files(&root, candidates, &handled, disabled, health_gates.preserve)?
-    {
+    for (path, line, suggestion) in other_files(
+        &root,
+        candidates,
+        &handled,
+        disabled,
+        health_gates.preserve,
+        &mut plan.shared,
+    )? {
         plan.notes.push(format!(
             "{}:{line}: left unchanged. {suggestion}",
             path.strip_prefix(&root)
@@ -127,6 +134,7 @@ pub(super) fn add(
                 .replace('\\', "/")
         ));
     }
+    plan.keep_shared_configs();
     if changed {
         plan.notes.push(
             "The rewritten scripts, workflows and CI variables need fallow 3.59 or newer, and work on v4."
@@ -137,7 +145,7 @@ pub(super) fn add(
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     PackageJson,
     Workflow,
     GitLab,
@@ -235,7 +243,7 @@ fn selections(source: &str, kind: Kind) -> Requests {
 /// A note on one line of a file. Line 0 means the whole file.
 pub(super) type Note = (usize, String);
 
-fn line_of(source: &str, offset: usize) -> usize {
+pub(super) fn line_of(source: &str, offset: usize) -> usize {
     source[..offset].matches('\n').count() + 1
 }
 
@@ -364,7 +372,7 @@ impl ScriptScan {
 
 /// The byte range of each string value in the top-level `scripts` object,
 /// with its quotes.
-fn script_values(source: &str) -> Vec<(usize, usize)> {
+pub(super) fn script_values(source: &str) -> Vec<(usize, usize)> {
     let bytes = source.as_bytes();
     let mut scan = ScriptScan::default();
     let mut index = 0;
@@ -1013,6 +1021,7 @@ fn other_files(
     handled: &rustc_hash::FxHashSet<std::path::PathBuf>,
     disabled: &Disabled,
     preserve: bool,
+    shared: &mut super::config_paths::SharedConfigs,
 ) -> Result<Vec<(std::path::PathBuf, usize, String)>, String> {
     let mut found = Vec::new();
     for path in candidates {
@@ -1028,6 +1037,9 @@ fn other_files(
                 let mut requests = Requests::default();
                 requests.script(&source);
                 disabled.check(path.strip_prefix(root).unwrap_or(&path), requests)?;
+            }
+            for (line, note) in shared.source_notes(root, &source) {
+                found.push((path.clone(), line, note));
             }
             for (line, suggestion) in old_selection_lines(&source, preserve) {
                 found.push((path.clone(), line, suggestion));
@@ -1369,6 +1381,7 @@ variables:
             &handled,
             &Disabled::default(),
             false,
+            &mut super::super::config_paths::SharedConfigs::default(),
         )
         .unwrap();
         assert_eq!(

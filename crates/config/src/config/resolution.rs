@@ -283,6 +283,8 @@ fallow_types::flag_set! {
 pub struct ResolvedConfig {
     /// Project root every analysis path resolves against.
     pub root: PathBuf,
+    /// Base of paths written to the loaded config.
+    pub config_root: Option<PathBuf>,
     /// Manual entry-point globs from the `entry` config key, matched against
     /// discovered files on top of plugin- and manifest-derived entries.
     pub entry_patterns: Vec<String>,
@@ -1013,14 +1015,14 @@ fn resolve_production_rules(
 }
 
 fn resolve_cache_settings(
-    root: &Path,
-    cache: CacheConfig,
+    dir: PathBuf,
+    cache: &CacheConfig,
     override_max_size_mb: Option<u32>,
     no_cache: bool,
     config_hash: impl FnOnce() -> u64,
 ) -> ResolvedCacheSettings {
     ResolvedCacheSettings {
-        dir: config_cache_dir(root, cache.dir),
+        dir,
         max_size_mb: override_max_size_mb.or(cache.max_size_mb),
         config_hash: if no_cache { 0 } else { config_hash() },
     }
@@ -1175,16 +1177,18 @@ impl FallowConfig {
         let compiled_ignores = compile_ignore_settings(&self);
         let config_json = detection_config_json(&self);
 
+        let base = self.config_base(&root).to_owned();
+        let dir = self.project_cache_dir(&root);
         let production_rules = resolve_production_rules(&self.production, self.rules);
 
         let plugins = resolve_plugin_settings(
-            &root,
-            rule_pack_root.unwrap_or(&root),
+            &base,
+            rule_pack_root.filter(|path| *path != root).unwrap_or(&base),
             &self.plugins,
             self.framework,
             &self.rule_packs,
         );
-        let cache = resolve_cache_settings(&root, self.cache, cache_max_size_mb, no_cache, || {
+        let cache = resolve_cache_settings(dir, &self.cache, cache_max_size_mb, no_cache, || {
             cache_config_hash(&plugins.external_plugins, &self.flags)
         });
         let detection_config_digest = detection_config_digest(&config_json, &plugins);
@@ -1194,6 +1198,7 @@ impl FallowConfig {
 
         ResolvedConfig {
             root,
+            config_root: self.paths.config_root,
             entry_patterns: self.entry,
             support_entry_patterns: self.support_entry,
             ignore_patterns: compiled_ignores.patterns,

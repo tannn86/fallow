@@ -1,0 +1,61 @@
+{
+  "files": {
+    ".fallowrc.json": "{\"ignoreExports\":[{\"file\":\"packages/app/src/**\",\"exports\":[\"*\"]}]}\n",
+    "packages/app/index.ts": "export {};\n",
+    "packages/lib/.fallowrc.json": "{}\n",
+    "package.json": "{\"scripts\":{\"check\":\"fallow dead-code --root packages/app && fallow health --root=packages/app && fallow --root packages/lib\"}}\n",
+    ".github/workflows/check.yml": "jobs:\n  check:\n    steps:\n      - uses: fallow-rs/fallow@v3\n        with:\n          root: packages/app\n      - run: fallow --root packages/app\n",
+    ".gitlab-ci.yml": "check:\n  variables:\n    FALLOW_ROOT: packages/app\n"
+  },
+  "default": {
+    "exit": 0,
+    "output": {
+      "kind": "migrate-v4",
+      "protocol_version": 1,
+      "schema_version": 1,
+      "dry_run": true,
+      "changes": [],
+      "notes": [
+        "fallow 3.59 and later read the upgraded files. Earlier versions do not.",
+        "By default v4 reports only source-backed security matches except for client-server-leak, insecure-randomness, postmessage-wildcard-origin and weak-crypto. Use --preserve-v3-defaults to keep the v3 detection scope.",
+        "Rule defaults can change in v4. Use --preserve-v3-defaults to keep v3 defaults.",
+        "package.json:1: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        "package.json:1: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".gitlab-ci.yml:3: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".gitlab-ci.yml: variables set in the GitLab project or group settings are not visible here. Use FALLOW_ONLY_RULES for FALLOW_ISSUE_TYPES, FALLOW_ONLY_ANALYSES for FALLOW_ONLY, FALLOW_SKIP_ANALYSES for FALLOW_SKIP and FALLOW_FINDINGS_GATE for FALLOW_FAIL_ON_ISSUES.",
+        ".github/workflows/check.yml:6: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".github/workflows/check.yml:7: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged."
+      ],
+      "exit_code": 0,
+      "type_aware": {
+        "enabled": false,
+        "version": null
+      }
+    }
+  },
+  "preserve": {
+    "exit": 0,
+    "output": {
+      "kind": "migrate-v4",
+      "protocol_version": 1,
+      "schema_version": 1,
+      "dry_run": true,
+      "changes": [],
+      "notes": [
+        "fallow 3.59 and later read the upgraded files. Earlier versions do not.",
+        "deprecated-export-in-use was off unless selected in v3. It now warns even on unselected runs. Even --preserve-v3-defaults leaves it unset because off would also silence explicit selections. If you never select this rule, you can set it to off.",
+        "package.json:1: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        "package.json:1: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".gitlab-ci.yml:3: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".gitlab-ci.yml: variables set in the GitLab project or group settings are not visible here. Use FALLOW_ONLY_RULES for FALLOW_ISSUE_TYPES, FALLOW_ONLY_ANALYSES for FALLOW_ONLY, FALLOW_SKIP_ANALYSES for FALLOW_SKIP and FALLOW_FINDINGS_GATE for FALLOW_FAIL_ON_ISSUES.",
+        ".github/workflows/check.yml:6: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged.",
+        ".github/workflows/check.yml:7: left unchanged. For root `packages/app`, v4 reads path globs relative to the directory of `.fallowrc.json`. Check the globs for this root. The migration keeps the paths unchanged."
+      ],
+      "exit_code": 0,
+      "type_aware": {
+        "enabled": false,
+        "version": null
+      }
+    }
+  }
+}

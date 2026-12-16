@@ -16,11 +16,13 @@ import { fileURLToPath } from "node:url";
 
 import Ajv from "ajv";
 import { analyze, audit, similarCode } from "./loader.mjs";
+import { checkConfigPaths } from "./tests/config-paths.mjs";
 
 const require = createRequire(import.meta.url);
 const { typeAwareCommand } = require("./type-aware-command.js");
 
 assert.equal(typeof similarCode, "function");
+await checkConfigPaths();
 
 const napiRoot = dirname(fileURLToPath(import.meta.url));
 const napiCliRoot = dirname(require.resolve("@napi-rs/cli/package.json"));

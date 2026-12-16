@@ -75,6 +75,10 @@ pub(super) fn validate_selection(names: &[&str], architecture: bool) -> Result<(
     resolve_rule_names(names.iter().copied(), surface).map(|_| ())
 }
 
+pub(super) fn has_root_sensitive_globs(value: &Value) -> bool {
+    FallowConfig::has_root_sensitive_globs(value)
+}
+
 pub(super) fn effective_migration_input(
     root: &Path,
     path: &Path,

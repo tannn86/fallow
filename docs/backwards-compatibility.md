@@ -46,7 +46,8 @@ A removal that needs a trailing `export {};` carries `adds_module_marker: true`.
 The plan includes the insertion. Unused type exports can now have an edit.
 Read `skipped` before counting edits in `fixes`. The reasons `no_safe_edit`
 and `post_edit_check` count toward the top-level `skipped` total. A config
-above the analysis root gets `config_above_root` and `config_root`. See the
+above the analysis root gets `config_above_root: true` and `config_root` on
+the edit. Fallow can apply the edit from the package root. See the
 [fix reference](../npm/fallow/skills/fallow/references/cli/fix.md).
 
 ## Rule registry in v4 (2026-12-16)
@@ -545,6 +546,22 @@ architecture gate.
 These interfaces are covered by semver. Breaking changes require a major version bump:
 
 ### Configuration format
+
+**Config paths above `--root` in v4** ([#6708](https://github.com/fallow-rs/fallow/issues/6708))
+
+- **Before v4**, a run with `--root packages/app` read a repository config
+  from the package directory. The glob `src/generated/**` excluded files in
+  the package. The glob `packages/app/src/generated/**` missed them.
+- **In v4**, project paths use the directory of the config file, whether
+  Fallow finds the file or you select it with `--config`. Only the second
+  glob excludes those files, from either root. An inherited preset uses the
+  same base as the file that loads it. A glob such as `**/*.test.ts` still
+  applies in each package. If the config directory does not contain the
+  analysis root, paths use the analysis root.
+- Use `--explain` to list globs that cannot match under the selected root.
+  `fallow migrate v4` reports affected invocations. Both migration modes
+  leave the paths unchanged because one file can serve several roots.
+  `fallow fix` writes `ignoreExports` paths from the same base as the loader.
 
 - **Config file names**: `.fallowrc.json`, `.fallowrc.jsonc`, `fallow.toml`, `.fallow.toml`
 - **All documented config fields**: `minimumVersion`, `extends`, `ignorePatterns`, `ignoreWorkspaces`, `ignoreFindings`, `rules`, `overrides`, `entry`, `supportEntry`, `ignoreDependencies`, `ignoreCommandEntries`, `ignoreExports`, `ignoreExportsUsedInFile` (boolean or per-rule object), `testOnlyExports.includeTypes`, `keepExportTags`, `ignoreDecorators`, `unusedComponentProps` (with `ignorePattern`), `circularDependencies` (with `ignoreLazyImports` and `allow`), `effect` (with `schemaExportsAsTypes`), `includeEntryExports`, `showCascade`, `autoImports`, `duplication`, `audit`, `baselines` (with `deadCode`, `health` and `duplication`), `cache`, `fix`, `production` (boolean form `production: true` or per-analysis form `production: { deadCode, health, duplication }`), `framework`, `workspaces` (with `patterns`, `changedSince` and `settings`; each `settings` entry takes `ignoreDependencies`, `includeEntryExports` and `ignorePluginEntries`), `markupExtensions`, `plugins`, `rulePacks`, `bannedDependencies`, `boundaries` (including `boundaries.preset`, `boundaries.coverage`, and `boundaries.calls`)

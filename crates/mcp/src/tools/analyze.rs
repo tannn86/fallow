@@ -581,6 +581,42 @@ mod tests {
         assert!(!args.contains(&"--type-aware".to_string()), "{args:?}");
     }
 
+    #[tokio::test]
+    async fn issue_6708_ancestor_globs_match_the_same_files_in_both_roots() {
+        use super::super::api_runtime::typed_result_json;
+        let project = tempfile::tempdir().unwrap();
+        let top = project.path();
+        let app = top.join("packages/app");
+        std::fs::create_dir_all(app.join("src/generated")).unwrap();
+        std::fs::create_dir(top.join(".git")).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"app","main":"index.ts"}"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("index.ts"), "export {};").unwrap();
+        std::fs::write(app.join("src/generated/a.ts"), "export const a = 1;").unwrap();
+        for (glob, count) in [
+            ("packages/app/src/generated/**", 0),
+            ("src/generated/**", 1),
+        ] {
+            std::fs::write(
+                top.join(".fallowrc.json"),
+                serde_json::json!({"ignorePatterns":[glob]}).to_string(),
+            )
+            .unwrap();
+            for root in [top, &app] {
+                let params = AnalyzeParams {
+                    root: Some(root.display().to_string()),
+                    no_cache: Some(true),
+                    ..AnalyzeParams::default()
+                };
+                let report = typed_result_json(run_analyze(params).await);
+                assert_eq!(report["summary"]["unused_files"], count, "{report}");
+            }
+        }
+    }
+
     /// `baselines.dead_code` makes `fallow dead-code` hide the findings of
     /// that file. The typed route applies it too for every family, so the
     /// tool needs no CLI.

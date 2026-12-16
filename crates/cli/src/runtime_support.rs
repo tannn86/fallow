@@ -108,6 +108,15 @@ fn log_config_loaded(path: &Path, output: OutputFormat, quiet: bool) {
     eprintln!("loaded config: {}", path.display());
 }
 
+pub fn explain_config_paths(config: &FallowConfig) {
+    if let Some(base) = &config.paths.config_root {
+        eprintln!("config_above_root (config_root = {})", base.display());
+        for glob in &config.paths.dropped {
+            eprintln!("  dropped glob {glob:?} outside the analysis root");
+        }
+    }
+}
+
 fn should_log_config_loaded(path: &Path) -> bool {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     CONFIG_LOADED_LOGGED

@@ -65,6 +65,9 @@ impl crate::DispatchContext<'_> {
                         self.output,
                         self.quiet,
                     );
+                    if self.cli.explain {
+                        crate::runtime_support::explain_config_paths(run.config());
+                    }
                     self.note_inert_production(run);
                 }
                 Ok(run)

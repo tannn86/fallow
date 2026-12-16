@@ -755,7 +755,7 @@ impl Context<'_> {
             }
         }
         let cache_dir = off.as_ref().or(on.as_ref()).map_or_else(
-            || self.cache_dir_without_entry(file.cache.dir.clone()),
+            || self.cache_dir_without_entry(&file),
             |entry| entry.config.cache_dir.clone(),
         );
         settings.cache_dir = settings.cache_dir.map(|_| cache_dir);
@@ -1100,7 +1100,7 @@ impl Context<'_> {
 
     /// The cache directory of a run that resolves no config, by the rules of
     /// a resolved config.
-    fn cache_dir_without_entry(&self, configured: Option<PathBuf>) -> PathBuf {
+    fn cache_dir_without_entry(&self, file: &FallowConfig) -> PathBuf {
         let host = self
             .inputs
             .cache_dir
@@ -1108,7 +1108,7 @@ impl Context<'_> {
             .map(|given| given.value.clone())
             .or_else(|| self.cache_dir_env());
         host.map_or_else(
-            || fallow_config::config_cache_dir(self.root, configured),
+            || file.project_cache_dir(self.root),
             |dir| join_cwd(&dir, Some(self.root)).unwrap_or(dir),
         )
     }
