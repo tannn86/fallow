@@ -1,7 +1,7 @@
 //! The v3 CI default failed on any clone. A combined run can also have
 //! warnings from other analyses, so only a duplication step can opt in here.
 
-use super::{Kind, Note, key_line, line_of, split_names, support::yaml::YamlNode};
+use super::{Kind, Note, dynamic_value, key_line, line_of, split_names, support::yaml::YamlNode};
 
 #[derive(Default)]
 pub(super) struct CloneGates {
@@ -13,6 +13,7 @@ pub(super) struct CloneStep {
     line: usize,
     command_line: Option<usize>,
     insertion: Option<Insertion>,
+    conditional: bool,
     promotion: &'static str,
     host: &'static str,
 }
@@ -23,6 +24,23 @@ enum Insertion {
 }
 
 impl CloneStep {
+    pub(super) fn action(
+        source: &str,
+        inputs: Option<YamlNode<'_>>,
+        line: usize,
+        pin: &str,
+    ) -> Option<Self> {
+        let major = pin
+            .trim_start_matches('v')
+            .split('.')
+            .next()?
+            .parse::<u32>();
+        if major.is_ok_and(|value| value >= 4) {
+            return None;
+        }
+        Self::new(source, inputs, None, line, Kind::Workflow)
+    }
+
     pub(super) fn new(
         source: &str,
         inputs: Option<YamlNode<'_>>,
@@ -54,13 +72,22 @@ impl CloneStep {
                 .and_then(|node| node.get(key))
                 .or_else(|| defaults.and_then(|node| node.get(key)))
         };
-        if get(promote).is_some()
-            || get(fail)
+        if get(promote).is_some() {
+            return None;
+        }
+        let conditional = [command, fail, only, skip].into_iter().any(|key| {
+            get(key)
+                .and_then(|value| value.as_str())
+                .is_some_and(dynamic_value)
+        });
+        if !conditional
+            && get(fail)
                 .is_some_and(|node| node.as_bool() != Some(true) && node.as_str() != Some("true"))
         {
             return None;
         }
         let command_line = match get(command) {
+            _ if conditional => None,
             Some(node) if node.as_str() == Some("dupes") => {
                 Some(line_of(source, node.byte_range()?.start))
             }
@@ -95,6 +122,7 @@ impl CloneStep {
             line,
             command_line,
             insertion,
+            conditional,
             promotion,
             host: if matches!(kind, Kind::GitLab) {
                 "GitLab template"
@@ -138,8 +166,10 @@ impl CloneStep {
 impl CloneGates {
     pub(super) fn apply(&mut self, lines: &mut [String], steps: Vec<CloneStep>) {
         for step in steps {
-            if self.preserve && step.insert(lines) {
-                self.notes.push((step.line, format!("Added `{}` to fail on any clone group. This also promotes `invalid-suppression-marker` warnings to errors.", step.promotion)));
+            if step.conditional {
+                self.notes.push((step.line, format!("Check the dynamic inputs. The v3 {} failed on any clone group when it checked duplication with the gate on. In v4 a group fails the run when `code-duplication` is `error`. Set `rules.code-duplication: error` or `{}` for those runs.", step.host, step.promotion)));
+            } else if self.preserve && step.insert(lines) {
+                self.notes.push((step.line, format!("Added `{}` to fail on any clone group. This also promotes `invalid-suppression-marker` and `stale-suppression` warnings to errors.", step.promotion)));
             } else {
                 self.notes.push((step.line, format!("The v3 {} failed on any clone group. In v4 a clone group fails the run when `code-duplication` is `error`. Set `rules.code-duplication: error` or `{}` to keep that behavior.", step.host, step.promotion)));
             }
