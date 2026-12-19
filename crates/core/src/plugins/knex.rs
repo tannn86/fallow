@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind};
+use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, Program};
 
 use super::{Plugin, PluginResult, config_parser};
 
@@ -66,7 +66,14 @@ fn configured_entry_patterns(source: &str, config_path: &Path, root: &Path) -> V
         for config in std::iter::once(config).chain(environments) {
             for section in DIRECTORY_SECTIONS {
                 if let Some(object) = config_parser::property_object(config, section) {
-                    push_section_patterns(section, object, config_path, root, &mut patterns);
+                    push_section_patterns(
+                        program,
+                        section,
+                        object,
+                        config_path,
+                        root,
+                        &mut patterns,
+                    );
                 }
             }
         }
@@ -82,6 +89,7 @@ fn configured_entry_patterns(source: &str, config_path: &Path, root: &Path) -> V
 /// Knex loads the direct children of a directory. Only `seeds` has an option,
 /// `recursive`, for the files below them.
 fn push_section_patterns(
+    program: &Program<'_>,
     name: &str,
     section: &ObjectExpression<'_>,
     config_path: &Path,
@@ -98,7 +106,7 @@ fn push_section_patterns(
         "*"
     };
     let directories = match config_parser::property_expr(section, "directory") {
-        Some(directory) => config_parser::expression_to_path_values(directory),
+        Some(directory) => config_parser::expression_to_path_values_in_program(directory, program),
         None => vec![PathBuf::from(name)],
     };
     for directory in directories {
@@ -201,6 +209,20 @@ mod tests {
                 "deploy/seeds/*.ts",
             ]
         );
+    }
+
+    #[test]
+    fn reads_a_directory_joined_to_a_dirname_constant() {
+        let source = r#"
+            import path from "node:path";
+            import { fileURLToPath } from "node:url";
+            const dirname = path.dirname(fileURLToPath(import.meta.url));
+            export default {
+                client: "pg",
+                migrations: { directory: path.join(dirname, "db/migrations"), loadExtensions: [".js"] },
+            };
+        "#;
+        assert_eq!(patterns(source), ["db/migrations/*.js"]);
     }
 
     #[test]
